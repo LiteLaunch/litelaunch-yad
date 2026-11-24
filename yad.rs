@@ -109,6 +109,25 @@ pub fn clean_url(s: &str) -> Option<String> {
     Some(format!("{}://{host}{path}", scheme.to_lowercase()))
 }
 
+/// Yandex's login for the Yandex Music app: after it the browser lands on
+/// `https://music.yandex.ru/#access_token=<token>&…` (see the README for catching that address).
+const TOKEN_LOGIN: &str = "https://oauth.yandex.ru/authorize?response_type=token&client_id=23cabbbdc6cd418abb4b39c32c41195d";
+const TOKEN_GUIDE: &str = "https://github.com/LiteLaunch/litelaunch-yad#как-получить-токен";
+
+/// A token typed or pasted after `yad`: the token itself (`y0_…`, older ones `AQAAAA…`) or the
+/// whole address with `access_token=…` in it.
+fn token_from(q: &str) -> Option<String> {
+    let q = q.trim();
+    let token = match q.find("access_token=") {
+        Some(i) => q[i + "access_token=".len()..].split(['&', '#', ' ']).next().unwrap_or_default(),
+        None => q,
+    };
+    let plausible = (token.starts_with("y0_") || token.starts_with("AQAAAA"))
+        && token.len() >= 20
+        && token.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    plausible.then(|| token.to_string())
+}
+
 /// What the link points to, in the accusative: "Скачать альбом", "Скачать артиста".
 fn kind(url: &str) -> &'static str {
     const TYPES: &[(&str, &str)] =
@@ -150,16 +169,26 @@ impl Plugin for Yad {
             .into();
         }
         if !has_token(host) {
-            if q.starts_with("y0_") {
-                let short: String = q.chars().take(6).collect();
+            if let Some(token) = token_from(q) {
+                let short: String = token.chars().take(6).collect();
                 return vec![item(
                     format!("Сохранить токен: {short}…"),
                     "Enter — проверить и сохранить (хранится зашифрованным, DPAPI)".into(),
-                    Action::op(&Op::SaveToken(q.to_string())),
+                    Action::op(&Op::SaveToken(token)),
                 )]
                 .into();
             }
-            return vec![item("Введите токен Яндекс Музыки".into(), "Вставьте токен, начинающийся с y0_…".into(), Action::Nothing)].into();
+            let wrong = !q.is_empty();
+            return vec![
+                item(
+                    if wrong { "Это не похоже на токен".into() } else { "Нужен токен Яндекс Музыки".into() },
+                    "Вставьте после «yad» токен (y0_… или AQAAAA…) или весь адрес страницы с access_token=…".into(),
+                    Action::Nothing,
+                ),
+                item("Открыть вход в Яндекс".into(), "Войдите — токен будет в адресе страницы после входа, в access_token=…".into(), Action::Launch(TOKEN_LOGIN.into())),
+                item("Как получить токен".into(), "Пошаговая инструкция на GitHub".into(), Action::Launch(TOKEN_GUIDE.into())),
+            ]
+            .into();
         }
         if q == "reset token" || q == "сбросить токен" {
             return vec![item("Сбросить токен".into(), "Enter — удалить сохранённый токен".into(), Action::op(&Op::ResetToken))].into();
@@ -248,5 +277,16 @@ mod tests {
         assert_eq!(clean_url("https://youtube.com/watch?v=1"), None);
         assert_eq!(clean_url("music.yandex.ru/album/1"), None);
         assert_eq!(kind("https://music.yandex.ru/users/me/playlists/3"), "плейлист");
+    }
+
+    #[test]
+    fn tokens() {
+        let t = "y0_AgAAAAAABCDEFGHIJKLMNOP-qrstuvwxyz";
+        assert_eq!(token_from(t).as_deref(), Some(t));
+        let url = format!("https://music.yandex.ru/#access_token={t}&token_type=bearer&expires_in=31535645");
+        assert_eq!(token_from(&url).as_deref(), Some(t));
+        assert_eq!(token_from("AQAAAAAYcABCDEFGHIJKLMNOPQRSTU").as_deref(), Some("AQAAAAAYcABCDEFGHIJKLMNOPQRSTU"));
+        assert_eq!(token_from("https://music.yandex.ru/album/1"), None);
+        assert_eq!(token_from("y0_short"), None);
     }
 }
